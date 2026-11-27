@@ -1,0 +1,4 @@
+# Dependencias del puente (Python 3.9+). Instalar con:
+#   python -m pip install -r requirements.txt
+# paho-mqtt 2.x: exige CallbackAPIVersion.VERSION2 (el código ya la usa).
+paho-mqtt==2.1.0

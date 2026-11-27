@@ -1,0 +1,24 @@
+# Configuración real con secretos
+# - wokwi/config.py: copia de wokwi/config.example.py (apellido/sufijo de tópicos)
+# - bridge/.env: copia de bridge/.env.example (tópicos, API keys)
+wokwi/config.py
+bridge/.env
+.env
+
+# Base de datos local del puente y registros
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+bridge/puente.log*
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Wokwi / editores
+*.zip
+.vscode/
+.idea/

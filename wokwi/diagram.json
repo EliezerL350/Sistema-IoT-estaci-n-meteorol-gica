@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "author": "Lopez - DS8 Estacion meteorologica IoT",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "board-pi-pico-w",
+      "id": "pico",
+      "top": 0,
+      "left": 0,
+      "attrs": { "env": "micropython-20230426-v1.20.0" }
+    },
+    {
+      "type": "wokwi-dht22",
+      "id": "dht1",
+      "top": -134.1,
+      "left": 157.8,
+      "attrs": { "temperature": "24", "humidity": "40" }
+    },
+    {
+      "type": "wokwi-photoresistor-sensor",
+      "id": "ldr1",
+      "top": 214.4,
+      "left": 172.8,
+      "attrs": { "lux": "500", "rl10": "50", "gamma": "0.7" }
+    },
+    {
+      "type": "wokwi-rgb-led",
+      "id": "rgb1",
+      "top": -63.2,
+      "left": -133.3,
+      "attrs": { "common": "cathode" }
+    },
+    {
+      "type": "wokwi-buzzer",
+      "id": "bz1",
+      "top": 86.4,
+      "left": -200.2,
+      "attrs": { "volume": "0.2" }
+    },
+    {
+      "type": "wokwi-lcd1602",
+      "id": "lcd1",
+      "top": -112,
+      "left": 284,
+      "attrs": { "pins": "i2c" }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "btn1",
+      "top": 236.6,
+      "left": -153.6,
+      "attrs": { "color": "blue", "label": "Silenciar / Pantalla" }
+    }
+  ],
+  "connections": [
+    [ "pico:GP15", "dht1:SDA", "green", [] ],
+    [ "pico:3V3", "dht1:VCC", "red", [] ],
+    [ "pico:GND.8", "dht1:GND", "black", [] ],
+
+    [ "pico:GP26", "ldr1:AO", "orange", [] ],
+    [ "pico:3V3", "ldr1:VCC", "red", [] ],
+    [ "pico:GND.6", "ldr1:GND", "black", [] ],
+
+    [ "pico:GP13", "rgb1:R", "red", [] ],
+    [ "pico:GP12", "rgb1:G", "green", [] ],
+    [ "pico:GP11", "rgb1:B", "blue", [] ],
+    [ "pico:GND.4", "rgb1:COM", "black", [] ],
+
+    [ "pico:GP14", "bz1:2", "purple", [] ],
+    [ "pico:GND.5", "bz1:1", "black", [] ],
+
+    [ "pico:GP4", "lcd1:SDA", "blue", [] ],
+    [ "pico:GP5", "lcd1:SCL", "gold", [] ],
+    [ "pico:3V3", "lcd1:VCC", "red", [] ],
+    [ "pico:GND.3", "lcd1:GND", "black", [] ],
+
+    [ "pico:GP16", "btn1:1.l", "cyan", [] ],
+    [ "pico:GND.2", "btn1:2.l", "black", [] ]
+  ],
+  "dependencies": {}
+}
