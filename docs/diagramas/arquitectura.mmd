@@ -1,0 +1,52 @@
+flowchart LR
+    subgraph DISP["Dispositivo: Raspberry Pi Pico W (Wokwi, MicroPython)"]
+        direction TB
+        S1["DHT22<br/>temperatura y humedad<br/>GP15"]
+        S2["Fotorresistencia<br/>luz, ADC0 GP26"]
+        BTN["Botón GP16<br/>silenciar / pantalla"]
+        FW["Firmware orientado a eventos<br/>main · events · alerts<br/>sensors · actuators · display<br/>wifi_manager · mqtt_manager"]
+        A1["LED RGB GP11-13<br/>color por nivel"]
+        A2["Buzzer GP14<br/>alarma"]
+        A3["LCD 16x2 I2C 0x27<br/>GP4/GP5"]
+        S1 --> FW
+        S2 --> FW
+        BTN -- IRQ --> FW
+        FW --> A1
+        FW --> A2
+        FW --> A3
+    end
+
+    WIFI(["Wokwi-GUEST<br/>Wi-Fi"])
+    BROKER{{"Broker MQTT público<br/>broker.hivemq.com:1883"}}
+
+    subgraph PC["Puente: PC con Python 3 (paho-mqtt 2.x)"]
+        direction TB
+        MB["mqtt_bridge<br/>suscripción y publicación"]
+        CR["command_router<br/>texto a JSON y validación"]
+        DB[("SQLite estacion.db<br/>lecturas · eventos<br/>comandos · config_dispositivo")]
+        TC["thingspeak_client<br/>hilo nube"]
+        CLI["enviar_comando.py<br/>query_history.py"]
+        MB --> DB
+        MB --> CR
+        CR --> DB
+        TC --> DB
+        TC --> CR
+        CLI --> DB
+    end
+
+    subgraph NUBE["ThingSpeak (MathWorks)"]
+        direction TB
+        CH["Canal: 8 campos<br/>panel en tiempo real"]
+        TB["TalkBack<br/>cola de comandos"]
+    end
+
+    U(["Usuario"])
+
+    FW <--> WIFI
+    WIFI <-- "telemetria · eventos · estado · ack<br/>/ cmd" --> BROKER
+    BROKER <--> MB
+    TC -- "HTTPS POST /update.json<br/>1 cada 20 s" --> CH
+    TC -- "HTTPS GET + DELETE<br/>cada 5 s" --> TB
+    U -- "comando de texto<br/>ej. led:auto" --> TB
+    U -- ver panel --> CH
+    U -- consola --> CLI

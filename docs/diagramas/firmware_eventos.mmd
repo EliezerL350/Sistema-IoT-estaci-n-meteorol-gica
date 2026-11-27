@@ -1,0 +1,19 @@
+flowchart TB
+    subgraph BUCLE["Bucle principal no bloqueante (cada ~10 ms)"]
+        direction LR
+        W["wifi.update()"] --> M["mqtt.update()<br/>check_msg · keepalive · CONNACK"]
+        M --> BT["¿bandera del botón?"]
+        BT --> L["¿toca leer?<br/>cada 2 s"]
+        L --> TL["¿toca telemetría?<br/>cada intervalo"]
+        TL --> PR["bus.process()"]
+        PR --> AC["buzzer.update()<br/>pantalla.update()"]
+    end
+    IRQ(["IRQ del botón<br/>solo marca bandera<br/>antirrebote 200 ms"]) -.-> BT
+    BUS[["EventBus<br/>cola de eventos"]]
+    BT -- boton --> BUS
+    L -- lectura --> BUS
+    M -- "comando · mqtt · red_reiniciar" --> BUS
+    W -- wifi --> BUS
+    BUS --> EV["EvaluadorAlertas<br/>nivel por temperatura"]
+    EV -- "nivel_cambio · umbral_superado · frio_extremo" --> BUS
+    BUS --> H["Manejadores de main.py<br/>LED · alarma · LCD · ACK<br/>eventos MQTT"]

@@ -1,0 +1,14 @@
+stateDiagram-v2
+    [*] --> pendiente: registrar() válido
+    [*] --> rechazado: no se traduce o no valida
+    pendiente --> enviado: dispositivo online y publish QoS 1
+    pendiente --> expirado: más de 10 min sin dispositivo online
+    enviado --> ok: ACK ok=true
+    enviado --> error: ACK ok=false
+    enviado --> sin_ack: 30 s sin ACK
+    sin_ack --> ok: ACK tardío
+    sin_ack --> error: ACK tardío
+    rechazado --> [*]
+    expirado --> [*]
+    ok --> [*]
+    error --> [*]

@@ -41,7 +41,7 @@ flowchart LR
      | Field 2 | `Humedad (%)` | % del DHT22 |
      | Field 3 | `Luz (lux)` | lux estimados de la fotorresistencia |
      | Field 4 | `Luz (%)` | 0–100, escala logarítmica |
-     | Field 5 | `Nivel alerta` | 0 = normal, 1 = precaución, 2 = alerta |
+     | Field 5 | `Nivel` | −2 = frío extremo, −1 = frío, 0 = normal, 1 = precaución, 2 = alerta |
      | Field 6 | `Umbral (C)` | umbral vigente en el dispositivo |
      | Field 7 | `Online` | 1 = dispositivo conectado, 0 = desconectado |
      | Field 8 | `Buzzer` | 1 = sonando (alarma o manual), 0 = apagado |
@@ -77,7 +77,10 @@ En cada gráfica, abre sus opciones con el icono de edición de su esquina
 superior derecha y ajusta:
 - **Title:** igual que el campo.
 - **Results:** `60`, para ver unos 20 minutos a 1 punto cada 20 s.
-- **Type:** `line`. Para *Nivel alerta*, *Online* y *Buzzer* queda mejor `step`.
+- **Type:** `line`. Para *Nivel*, *Online* y *Buzzer* queda mejor `step`.
+- **Y-Axis Min / Y-Axis Max:** en *Nivel* pon `-2` y `2`, y en el campo *Y-Axis*
+  escribe `-2 frio ext | -1 frio | 0 normal | 1 precauc | 2 alerta`. En *Online*
+  y *Buzzer*, `0` y `1`.
 - **Dynamic:** `true`, para que se actualice sola.
 
 Puedes cerrar las gráficas de los campos 7 y 8 y dejar solo sus lámparas
@@ -90,20 +93,26 @@ propuesto:
 
 | Widget | Name | Field | Opciones |
 |---|---|---|---|
-| **Gauge** | Temperatura | 1 | Min `0`, Max `50`, Units `C`. Range: `0–28` verde, `28–30` amarillo, `30–50` rojo |
+| **Gauge** | Temperatura | 1 | Min `-10`, Max `60`, Units `C`, Tick Interval `5`. Range, **en este orden**: `-10–5` azul, `5–15` celeste, `15–30` verde, `30–40` amarillo, `40–60` rojo |
 | **Gauge** | Humedad | 2 | Min `0`, Max `100`, Units `%`. Range: `0–20` amarillo, `20–90` verde, `90–100` amarillo |
 | **Numeric Display** | Luz | 3 | Units `lux`, Data Type decimal con 1 decimal |
 | **Numeric Display** | Umbral | 6 | Units `C`, 1 decimal |
-| **Lamp Indicator** | ALERTA | 5 | Condición: field 5 mayor o igual que `2`, color rojo |
-| **Lamp Indicator** | Precaución | 5 | Condición: field 5 igual a `1`, color amarillo |
-| **Lamp Indicator** | Dispositivo online | 7 | Condición: field 7 igual a `1`, color verde |
-| **Lamp Indicator** | Buzzer sonando | 8 | Condición: field 8 igual a `1`, color naranja |
+| **Lamp Indicator** | CALOR EXTREMO | 5 | Condición: field 5 mayor que `1.5`, color rojo |
+| **Lamp Indicator** | FRÍO EXTREMO | 5 | Condición: field 5 menor que `-1.5`, color azul |
+| **Lamp Indicator** | Dispositivo online | 7 | Condición: field 7 mayor que `0.5`, color verde |
+| **Lamp Indicator** | Buzzer sonando | 8 | Condición: field 8 mayor que `0.5`, color naranja (o el más parecido) |
+
+Las lámparas usan "mayor que" / "menor que" con valores intermedios (1.5,
+0.5) para no depender de una comparación de igualdad: cada lámpara solo
+admite una condición y un color. La precaución no lleva lámpara propia; se
+ve en el color amarillo del Gauge y en la gráfica *Nivel*.
 
 - **Update Interval:** pon `15` en todos. Es el mínimo que admite la lámpara y
   no tiene sentido refrescar más rápido que los datos (1 cada 20 s).
 - **Rangos del Gauge:** si dos rangos se solapan, el que está más abajo en la
-  lista gana. Los colores de *Temperatura* reproducen la lógica del firmware:
-  precaución a partir de *umbral − 2*, alerta a partir del umbral. Si cambias
+  lista gana. Los colores de *Temperatura* reproducen los niveles del LED: azul
+  < 5 °C, celeste 5–14,9, verde 15–29,9, amarillo 30–40 y rojo > 40 (el
+  umbral). La precaución empieza 10 °C por debajo del umbral. Si cambias
   el umbral con un comando, el Gauge no se ajusta solo; edítalo a mano si
   quieres que coincida.
 
@@ -135,16 +144,16 @@ espacios. TalkBack admite hasta 255 caracteres por comando.
 
 | Texto en TalkBack | Comando que recibe el Pico | Valores válidos |
 |---|---|---|
-| `led:rojo` | `set_led` | `auto`, `off`, `verde`, `amarillo`, `rojo`, `azul`, `blanco` |
+| `led:auto` | `set_led` | `auto` (recomendado), `off`, `verde`, `amarillo`, `rojo`, `azul`, `celeste`, `blanco`. Un color fijo solo se ve en frío y normal: los avisos siempre muestran su color |
 | `buzzer:on` / `buzzer:off` | `buzzer` | `on`, `off` |
-| `umbral:30` | `set_umbral_temp` | −40 a 80 °C (acepta `29.5` o `29,5`) |
+| `umbral:40` | `set_umbral_temp` | 20 a 80 °C: la alerta salta por encima de este valor; la precaución empieza 10 °C antes (acepta `40.5` o `40,5`) |
 | `intervalo:10` | `set_intervalo` | 2 a 3600 s, entero |
 | `msg:Hola profe` | `lcd_mensaje` | 1 a 32 caracteres (el texto puede contener `:`) |
 | `config` | `get_config` | sin valor: el ACK devuelve la configuración actual |
 
 Alias: `lcd:` funciona igual que `msg:`. También se aceptan los nombres largos
-(`set_led:rojo`, `set_umbral_temp:30`...) y un JSON completo
-`{"cmd":"set_config","valor":{"umbral":30,"led":"auto"}}`.
+(`set_led:rojo`, `set_umbral_temp:40`...) y un JSON completo
+`{"cmd":"set_config","valor":{"umbral":40,"led":"auto"}}`.
 
 Un texto que no cumple la tabla, como `umbral:abc` o `foo:1`, **no llega al
 dispositivo**. Se guarda en SQLite con estado `rechazado` y el motivo.
@@ -248,7 +257,7 @@ Ejecuta todo desde la raíz del repositorio (`C:\DS8\...`):
 | 4 | `python bridge/main.py` con Wokwi en marcha | En el log: `hilo de ThingSpeak iniciado`, el comando `led:azul` registrado y enviado, `-> ok`, y el LED azul en Wokwi. Después, una línea `ThingSpeak entrada N <- lectura #M` cada 20 s |
 | 5 | En la página del TalkBack, **Add a new command** `msg:Hola desde la nube` | En ≤ 5 s el LCD de Wokwi muestra el mensaje y el log dice `TalkBack tb:... -> comando #...` |
 | 6 | Añade `umbral:abc` | Log: `rechazado: umbral no numerico`. La cola de TalkBack queda vacía y el Pico no recibe nada |
-| 7 | Sube la temperatura del DHT22 en Wokwi por encima del umbral | En ≤ 20 s el Gauge se pone en rojo y se encienden las lámparas *ALERTA* y *Buzzer sonando* |
+| 7 | Sube la temperatura del DHT22 en Wokwi por encima de 40 °C; después bájala a menos de 5 °C | En ≤ 20 s el Gauge se pone en rojo y se encienden *CALOR EXTREMO* y *Buzzer sonando*; con frío, el Gauge en azul y *FRÍO EXTREMO* + *Buzzer sonando* |
 | 8 | Detén la simulación de Wokwi | En unos 90 s llega el Last Will y en ≤ 20 s más se apaga la lámpara *Dispositivo online* |
 | 9 | `python bridge/query_history.py comandos` | Los comandos con origen `talkback` y su estado (`ok` / `rechazado`) |
 

@@ -1,0 +1,26 @@
+sequenceDiagram
+    autonumber
+    participant F as Firmware Pico W
+    participant B as Broker HiveMQ
+    participant P as Puente
+    participant D as SQLite
+    F->>F: sin red: sigue midiendo, LED/buzzer/LCD en local
+    F->>F: eventos y ACK a la cola (máx. 20)
+    loop backoff 2 s → 4 s → ... → 60 s
+        F->>B: TCP + CONNECT (Last Will: estado=offline)
+        Note over F,B: espera NO bloqueante del CONNACK hasta 20 s
+        alt 3 fallos de DNS seguidos
+            F->>F: red_reiniciar → reinicio de la interfaz Wi-Fi
+        end
+    end
+    B-->>F: CONNACK
+    F->>B: SUBSCRIBE cmd + estado=online (retenido)
+    B->>P: estado = online
+    P->>D: leer config_dispositivo (umbral, intervalo, led)
+    P->>B: cmd set_config (auto_restore, sale antes que otros pendientes)
+    B->>F: set_config
+    F->>B: ack ok
+    F->>B: eventos de la cola con uptime_tx_s
+    B->>P: eventos
+    P->>D: INSERT eventos (ts = recepción − (uptime_tx_s − uptime_s), diferido = 1)
+    Note over B,P: si el Pico se apaga sin avisar,<br/>el broker publica el Last Will estado=offline

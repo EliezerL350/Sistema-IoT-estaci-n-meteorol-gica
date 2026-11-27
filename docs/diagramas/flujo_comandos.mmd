@@ -1,0 +1,32 @@
+sequenceDiagram
+    autonumber
+    actor U as Usuario
+    participant T as TalkBack (nube)
+    participant C as enviar_comando.py
+    participant P as Puente
+    participant D as SQLite
+    participant B as Broker HiveMQ
+    participant F as Firmware Pico W
+    alt desde la nube
+        U->>T: Add a new command "umbral:40"
+        loop cada 5 s
+            P->>T: GET commands.json (no consume)
+            T-->>P: [{id: 1001, "umbral:40"}]
+            P->>D: ¿existe origen_ref tb:1001? si no: INSERT comandos (pendiente)
+            P->>T: DELETE command 1001 (solo después de guardar)
+        end
+    else desde la consola
+        U->>C: python bridge/enviar_comando.py "umbral:40"
+        C->>D: INSERT comandos (pendiente)
+    end
+    Note over P,D: comando de texto traducido y validado:<br/>umbral:40 → {cmd: set_umbral_temp, valor: 40.0}
+    P->>D: SELECT pendientes (restauración primero)
+    P->>B: cmd {"id":33,"cmd":"set_umbral_temp","valor":40.0} QoS 1 (solo si online)
+    P->>D: UPDATE estado = enviado
+    B->>F: cmd
+    F->>F: ejecuta y valida
+    F->>B: ack {"id":33,"ok":true,"detalle":"umbral=40.0 C","config":{...}} QoS 1
+    B->>P: ack
+    P->>D: UPDATE estado = ok y guarda config_dispositivo
+    C->>D: consulta el estado hasta ok / error
+    C-->>U: "estado: ok"

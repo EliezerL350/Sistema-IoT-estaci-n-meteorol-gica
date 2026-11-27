@@ -1,0 +1,54 @@
+erDiagram
+    lecturas {
+        INTEGER id PK
+        TEXT ts "UTC ISO 8601 (puente)"
+        INTEGER seq
+        REAL temp
+        REAL hum
+        INTEGER luz_raw
+        REAL lux
+        INTEGER luz_pct
+        TEXT luz_nivel
+        TEXT nivel "frio_extremo..alerta"
+        REAL umbral
+        TEXT led
+        TEXT buzzer
+        INTEGER dht_ok
+        INTEGER uptime_s
+        TEXT ts_thingspeak
+        TEXT payload
+    }
+    eventos {
+        INTEGER id PK
+        TEXT ts "estimado"
+        TEXT ts_recepcion
+        TEXT origen "dispositivo|broker|puente"
+        TEXT tipo
+        TEXT detalle
+        TEXT nivel
+        INTEGER uptime_s
+        INTEGER retraso_s
+        INTEGER diferido
+        TEXT payload
+    }
+    comandos {
+        INTEGER id PK "viaja en el JSON"
+        TEXT ts_creado
+        TEXT ts_enviado
+        TEXT ts_ack
+        TEXT origen "cli|talkback|auto_restore"
+        TEXT origen_ref "tb:id_talkback"
+        TEXT texto_original
+        TEXT cmd
+        TEXT valor
+        TEXT estado "pendiente..ok"
+        TEXT detalle
+        TEXT ack_payload
+    }
+    config_dispositivo {
+        TEXT clave PK "umbral|intervalo|led"
+        TEXT valor
+        TEXT actualizado_en
+        INTEGER comando_id FK
+    }
+    comandos ||--o{ config_dispositivo : "ACK ok confirma"

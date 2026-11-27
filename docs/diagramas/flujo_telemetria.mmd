@@ -1,0 +1,29 @@
+sequenceDiagram
+    autonumber
+    participant S as Sensores (DHT22 + LDR)
+    participant F as Firmware Pico W
+    participant B as Broker HiveMQ
+    participant P as Puente (paho-mqtt)
+    participant D as SQLite
+    participant T as ThingSpeak (canal)
+    loop cada 2 s (LECTURA_MS)
+        F->>S: medir temperatura, humedad y luz
+        S-->>F: valores
+        F->>F: evento "lectura": nivel, LED, buzzer y LCD
+        alt cambia el nivel
+            F->>B: eventos {tipo: nivel_cambio, ...} QoS 1
+            B->>P: eventos
+            P->>D: INSERT eventos (ts estimado, diferido)
+        end
+    end
+    loop cada "intervalo" s (10 s)
+        F->>B: telemetria {seq, temp, hum, lux, nivel, ...} QoS 0
+        B->>P: telemetria
+        P->>D: INSERT lecturas (ts = hora UTC del puente)
+    end
+    loop cada 20 s (hilo nube)
+        P->>D: última lectura no enviada
+        P->>T: POST /update.json field1..8 + created_at + status
+        T-->>P: entry_id
+        P->>D: UPDATE lecturas.ts_thingspeak
+    end
