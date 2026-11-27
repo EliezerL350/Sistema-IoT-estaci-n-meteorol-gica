@@ -2,7 +2,7 @@
 display.py — Pantallas del LCD 16x2 I2C.
 
 Pantallas (el botón las recorre en orden):
-  0 "datos"  T:24.5°C H:40%     /  Luz:62% NORMAL
+  0 "datos"  T:24.5°C H:40%     /  Luz:62% FRIO   (nivel de temperatura)
   1 "red"    WiFi:OK MQTT:OK    /  Umbral:30.0°C
   2 "config" Int:5s LED:auto    /  Buz:off #123
 Pantalla especial "mensaje": texto recibido con el comando ``lcd_mensaje``;
@@ -19,6 +19,14 @@ from machine import I2C, Pin
 
 GRADO = chr(223)  # símbolo ° en la ROM del HD44780 (código 0xDF)
 PANTALLAS = ("datos", "red", "config")
+# Nombres cortos (máx. 8) para que "Luz:100% PRECAUC." quepa en 16 columnas.
+ETIQUETA_NIVEL = {
+    "frio_extremo": "FRIO EXT",
+    "frio": "FRIO",
+    "normal": "NORMAL",
+    "precaucion": "PRECAUC",
+    "alerta": "ALERTA",
+}
 
 
 class Pantalla:
@@ -103,8 +111,9 @@ class Pantalla:
                 "--.-" if t is None else "{:.1f}".format(t), GRADO,
                 "--" if h is None else "{:.0f}".format(h))
             pct = e.get("luz_pct")
+            nivel = str(e.get("nivel", "normal"))
             l2 = "Luz:{}% {}".format("--" if pct is None else pct,
-                                     str(e.get("nivel", "normal")).upper()[:10])
+                                     ETIQUETA_NIVEL.get(nivel, nivel.upper())[:8])
             return [l1, l2]
         if nombre == "red":
             l1 = "WiFi:{} MQTT:{}".format("OK" if e.get("wifi") else "--",

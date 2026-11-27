@@ -19,9 +19,18 @@ Tópicos (base = config.TOPIC_BASE, p. ej. ds8/lopez-q7m3/estacion)
     <base>/cmd         QoS 1   puente -> dispositivo (suscripción)
     <base>/ack         QoS 1   dispositivo -> puente
 
-Límite de bloqueo: ``connect`` y ``publish(qos=1)`` pueden tardar como
-máximo ``MQTT_SOCKET_TIMEOUT_S`` (salvo la resolución DNS, que depende del
-driver). La cola de pendientes evita perder eventos/ACK durante una caída.
+Conexión en dos tiempos (el bucle NUNCA espera al broker):
+    1. ``connect_iniciar()``: DNS + TCP + envío de CONNECT (como máximo
+       MQTT_SOCKET_TIMEOUT_S para el TCP).
+    2. En cada vuelta, ``connect_comprobar()`` mira sin bloquear si llegó el
+       CONNACK, hasta MQTT_CONNACK_TIMEOUT_S (20 s). Mientras tanto los
+       sensores, el LCD, el LED y el botón siguen funcionando.
+    El broker público de HiveMQ, cuando está saturado, retrasa o rechaza
+    conexiones nuevas; con 5 s de espera fallaba siempre con ETIMEDOUT.
+
+Límite de bloqueo: el TCP y ``publish(qos=1)`` pueden tardar como máximo
+``MQTT_SOCKET_TIMEOUT_S`` (salvo la resolución DNS, que depende del driver).
+La cola de pendientes evita perder eventos/ACK durante una caída.
 """
 
 import time
@@ -50,6 +59,9 @@ class MQTTManager:
         self.backoff_min = cfg.MQTT_BACKOFF_MIN_MS
         self.backoff_max = cfg.MQTT_BACKOFF_MAX_MS
         self.cola_max = cfg.MQTT_COLA_MAX
+        self.connack_timeout_ms = int(getattr(cfg, "MQTT_CONNACK_TIMEOUT_S", 20) * 1000)
+        self._pendiente = None         # cliente esperando el CONNACK
+        self._t_inicio = 0
         self.backoff = self.backoff_min
         self.cliente = None
         self.conectado = False
@@ -63,20 +75,40 @@ class MQTTManager:
         return "{}/{}".format(self.base, sub).encode()
 
     # ------------------------------------------------------------ conexión
-    def _conectar(self, ahora):
-        """Intento de conexión completo. Lanza excepción si falla."""
+    def _iniciar_conexion(self, ahora):
+        """Paso 1: DNS + TCP + CONNECT. Lanza excepción si falla."""
         print("[MQTT] conectando a {}:{} como {}".format(self.broker, self.port, self.client_id))
         c = MQTTClient(self.client_id, self.broker, self.port,
                        keepalive=self.keepalive, timeout=self.timeout)
         c.set_callback(self._on_mensaje)
         c.set_last_will(self.topico("estado"), b"offline", retain=True, qos=1)
         try:
-            c.connect(clean_session=True)
-            c.subscribe(self.t_cmd, qos=1)
-            c.publish(self.topico("estado"), b"online", retain=True, qos=1)
+            c.connect_iniciar(clean_session=True)
         except Exception:
             c.close()
             raise
+        self._pendiente = c
+        self._t_inicio = ahora
+        print("[MQTT] TCP abierto en {} ms; esperando CONNACK (max {} s)...".format(
+            time.ticks_diff(time.ticks_ms(), ahora), self.connack_timeout_ms // 1000))
+
+    def _esperar_connack(self, ahora):
+        """Paso 2 (cada vuelta): ¿llegó el CONNACK? Si sí, suscribirse y anunciarse."""
+        c = self._pendiente
+        if not c.connect_comprobar():
+            espera = time.ticks_diff(ahora, self._t_inicio)
+            if espera > self.connack_timeout_ms:
+                raise OSError("CONNACK: sin respuesta en {} s (broker saturado o "
+                              "inaccesible)".format(espera // 1000))
+            return
+        print("[MQTT] CONNACK recibido en {} ms".format(time.ticks_diff(ahora, self._t_inicio)))
+        self._pendiente = None
+        try:
+            c.subscribe(self.t_cmd, qos=1)
+            c.publish(self.topico("estado"), b"online", retain=True, qos=1)
+        except Exception as e:
+            c.close()
+            raise OSError("SUBSCRIBE/online: {}".format(e))
         self.cliente = c
         self.conectado = True
         self.backoff = self.backoff_min
@@ -89,7 +121,10 @@ class MQTTManager:
         print("[MQTT] desconectado: {} -> reintento en {} ms".format(motivo, self.backoff))
         if self.cliente is not None:
             self.cliente.close()
+        if self._pendiente is not None:
+            self._pendiente.close()
         self.cliente = None
+        self._pendiente = None
         estaba = self.conectado
         self.conectado = False
         self._t_proximo = time.ticks_add(ahora, self.backoff)
@@ -99,7 +134,7 @@ class MQTTManager:
 
     def desconectar_por_wifi(self):
         """La Wi-Fi cayó: se suelta el socket sin esperar a que falle."""
-        if self.conectado or self.cliente is not None:
+        if self.conectado or self.cliente is not None or self._pendiente is not None:
             self._perder_conexion(time.ticks_ms(), "sin wifi")
             # Reintentar en cuanto vuelva la Wi-Fi.
             self.backoff = self.backoff_min
@@ -168,15 +203,17 @@ class MQTTManager:
     def update(self, ahora, wifi_ok):
         """Llamar en cada vuelta del bucle. Nunca lanza excepciones."""
         if not wifi_ok:
-            if self.conectado:
+            if self.conectado or self._pendiente is not None:
                 self.desconectar_por_wifi()
             return
         if not self.conectado:
-            if time.ticks_diff(ahora, self._t_proximo) >= 0:
-                try:
-                    self._conectar(ahora)
-                except Exception as e:
-                    self._perder_conexion(ahora, "connect: {}".format(e))
+            try:
+                if self._pendiente is not None:
+                    self._esperar_connack(ahora)
+                elif time.ticks_diff(ahora, self._t_proximo) >= 0:
+                    self._iniciar_conexion(ahora)
+            except Exception as e:
+                self._perder_conexion(ahora, "connect: {}".format(e))
             return
         try:
             # Procesa como máximo unos pocos paquetes por vuelta.

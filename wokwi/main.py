@@ -17,7 +17,7 @@ Si no hay red, todo lo local (sensores, alertas, LED, buzzer, LCD, botón)
 sigue funcionando; la red se reintenta en segundo plano.
 
 Comandos aceptados en <base>/cmd (JSON {"id": ..., "cmd": ..., "valor": ...}):
-    set_led          "auto" | "off" | "verde" | "amarillo" | "rojo" | "azul" | "blanco"
+    set_led          "auto" | "off" | "verde" | "amarillo" | "rojo" | "azul" | "celeste" | "blanco"
     buzzer           "on" | "off"
     set_umbral_temp  número (°C), entre UMBRAL_TEMP_MIN_C y UMBRAL_TEMP_MAX_C
     set_intervalo    entero (s), entre INTERVALO_MIN_S e INTERVALO_MAX_S
@@ -43,25 +43,33 @@ except ImportError:
 from events import EventBus
 from sensors import SensorDHT22, SensorLuz, Boton, LectorSensores
 from actuators import LedRGB, Buzzer
-from alerts import EvaluadorAlertas, ALERTA
+from alerts import EvaluadorAlertas, NIVELES_ALARMA
 from display import Pantalla
 from wifi_manager import WiFiManager
 from mqtt_manager import MQTTManager
 
 
-def _id_dispositivo():
-    """Identificador de 6 caracteres hexadecimales para el client_id.
+def _id_dispositivo(cfg):
+    """Identificador corto para el client_id.
 
-    Usa los últimos 3 bytes del ID único del RP2040. En Wokwi ese ID es
-    todo ceros (comprobado: client_id "...-pico-000000"), así que en ese
-    caso se genera uno aleatorio en cada arranque con ``os.urandom``. Así,
-    dos simulaciones abiertas a la vez no comparten client_id (el broker
-    desconectaría a una de ellas en cada conexión de la otra).
+    Orden de preferencia:
+    1. ``config.DISPOSITIVO_ID`` si no está vacío (p. ej. "a1", "a2").
+    2. Los últimos 3 bytes del ID único del RP2040.
+    3. "wokwi" si ese ID es todo ceros.
+
+    Comprobado en Wokwi: ``machine.unique_id()`` devuelve ceros y
+    ``os.urandom`` devuelve siempre los mismos bytes (salió "2a2a2a"), así
+    que en el simulador NO hay forma fiable de generar un id distinto en
+    cada arranque. Si abres dos simulaciones a la vez, pon un
+    DISPOSITIVO_ID distinto en cada una; si no, el broker desconectará a
+    una cada vez que se conecte la otra.
     """
+    propio = str(getattr(cfg, "DISPOSITIVO_ID", "") or "").strip()
+    if propio:
+        return propio
     uid = ubinascii.hexlify(machine.unique_id()).decode()[-6:]
     if uid.strip("0") == "":
-        import os
-        uid = ubinascii.hexlify(os.urandom(3)).decode()
+        return "wokwi"
     return uid
 
 
@@ -76,7 +84,7 @@ class EstacionApp:
         self.seq = 0
         self.intervalo_s = cfg.INTERVALO_PUBLICACION_S
         self.reconexiones = 0
-        self.dev_id = _id_dispositivo()
+        self.dev_id = _id_dispositivo(cfg)
         self.client_id = "ds8-{}-{}-pico-{}".format(cfg.APELLIDO, cfg.SUFIJO, self.dev_id)
 
         print("=" * 48)
@@ -100,8 +108,8 @@ class EstacionApp:
                       cfg.LUZ_NIVEL_MAXIMO, cfg.DEBUG_LUZ),
             cfg.DHT_FALLOS_PARA_EVENTO)
         self.alertas = EvaluadorAlertas(self.bus, cfg.UMBRAL_TEMP_C,
-                                        cfg.MARGEN_PRECAUCION_C, cfg.HISTERESIS_C,
-                                        cfg.HUM_PRECAUCION_ALTA, cfg.HUM_PRECAUCION_BAJA)
+                                        cfg.MARGEN_PRECAUCION_C, cfg.TEMP_NORMAL_MIN_C,
+                                        cfg.TEMP_FRIO_EXTREMO_C, cfg.HISTERESIS_C)
 
         # --- Red
         self.wifi = WiFiManager(self.bus, cfg.WIFI_SSID, cfg.WIFI_PASSWORD,
@@ -113,6 +121,7 @@ class EstacionApp:
         self.bus.on("lectura", self._on_lectura)
         self.bus.on("nivel_cambio", self._on_nivel_cambio)
         self.bus.on("umbral_superado", self._on_umbral_superado)
+        self.bus.on("frio_extremo", self._on_frio_extremo)
         self.bus.on("boton", self._on_boton)
         self.bus.on("comando", self._on_comando)
         self.bus.on("comando_invalido", self._on_comando_invalido)
@@ -152,7 +161,7 @@ class EstacionApp:
     def evento(self, tipo, detalle, extra=None):
         """Imprime y publica un evento en <base>/eventos (QoS 1, encolado)."""
         datos = {"tipo": tipo, "detalle": detalle, "uptime_s": self.uptime_s(),
-                 "nivel": self.alertas.nivel}
+                 "nivel": self.alertas.nivel_actual()}
         if extra:
             datos.update(extra)
         print("[EVT] {}: {}".format(tipo, detalle))
@@ -165,7 +174,7 @@ class EstacionApp:
         e["temp"] = lec.get("temp") if lec.get("dht_ok") else None
         e["hum"] = lec.get("hum") if lec.get("dht_ok") else None
         e["luz_pct"] = lec.get("luz_pct")
-        e["nivel"] = self.alertas.nivel
+        e["nivel"] = self.alertas.nivel_actual()
         e["wifi"] = self.wifi.conectado()
         e["mqtt"] = self.mqtt.conectado
         e["umbral"] = self.alertas.umbral
@@ -180,10 +189,11 @@ class EstacionApp:
         self._actualizar_estado_lcd()
 
     def _on_nivel_cambio(self, d):
+        """Nuevo nivel de temperatura: color del LED y alarma sonora."""
         self.led.set_nivel(d["nivel"])
-        if d["nivel"] == ALERTA:
-            self.buzzer.activar_alarma()
-        elif d["anterior"] == ALERTA:
+        if d["nivel"] in NIVELES_ALARMA:
+            self.buzzer.activar_alarma()       # calor extremo o frío extremo
+        elif d["anterior"] in NIVELES_ALARMA:
             self.buzzer.desactivar_alarma()
         self.evento("nivel_cambio", "{} -> {} (T={} C)".format(
             d["anterior"], d["nivel"], d["temp"]),
@@ -191,8 +201,12 @@ class EstacionApp:
         self._actualizar_estado_lcd()
 
     def _on_umbral_superado(self, d):
-        self.evento("umbral_superado", "T={} C >= umbral {} C".format(d["temp"], d["umbral"]),
+        self.evento("umbral_superado", "T={} C > umbral {} C".format(d["temp"], d["umbral"]),
                     {"temp": d["temp"], "umbral": d["umbral"]})
+
+    def _on_frio_extremo(self, d):
+        self.evento("frio_extremo", "T={} C < {} C".format(d["temp"], d["limite"]),
+                    {"temp": d["temp"], "limite": d["limite"]})
 
     def _on_boton(self, _d):
         if self.buzzer.debe_sonar():
@@ -323,7 +337,7 @@ class EstacionApp:
             "lux": lec.get("lux"),
             "luz_pct": lec.get("luz_pct"),
             "luz_nivel": lec.get("luz_nivel"),
-            "nivel": self.alertas.nivel,
+            "nivel": self.alertas.nivel_actual(),
             "umbral": self.alertas.umbral,
             "led": self.led.modo,
             "buzzer": self.buzzer.estado(),

@@ -13,6 +13,11 @@ al original (todos para que la red NUNCA congele el bucle principal):
 3. ``last_rx`` guarda el instante (ticks_ms) del último byte recibido, para
    detectar conexiones "zombis" (sin PINGRESP) desde fuera.
 4. Se eliminó el soporte SSL (no se usa en este proyecto).
+5. La conexión se divide en ``connect_iniciar()`` (DNS, TCP y CONNECT) y
+   ``connect_comprobar()`` (espera NO bloqueante del CONNACK). Cuando el
+   broker público está saturado, el CONNACK puede tardar más de 5 s; así se
+   le puede dar más tiempo sin congelar el bucle. Los errores indican la
+   etapa que falló: "DNS: ...", "TCP: ...", "CONNECT: ..." o "CONNACK: ...".
 
 Uso:
     from umqtt_simple import MQTTClient
@@ -98,56 +103,110 @@ class MQTTClient:
         self.lw_qos = qos
         self.lw_retain = retain
 
-    def connect(self, clean_session=True):
-        """Abre el socket (con timeout) y realiza el handshake CONNECT/CONNACK.
+    def connect_iniciar(self, clean_session=True):
+        """Etapas 1-3 de la conexión: DNS, TCP y envío del paquete CONNECT.
 
-        :return: bandera 'session present' del CONNACK.
-        :raises OSError: error de red o timeout.
-        :raises MQTTException: el broker rechazó la conexión.
+        NO espera el CONNACK: después hay que llamar a ``connect_comprobar()``
+        (no bloqueante) hasta que devuelva True. Así el bucle principal sigue
+        funcionando aunque el broker tarde en responder.
+
+        :raises OSError: con la etapa que falló ("DNS: ...", "TCP: ...",
+            "CONNECT: ...") para saber dónde está el problema.
         """
-        addr = socket.getaddrinfo(self.server, self.port)[0][-1]
-        self.sock = socket.socket()
-        self.sock.settimeout(self.timeout)
-        self.sock.connect(addr)
+        etapa = "DNS"
+        try:
+            addr = socket.getaddrinfo(self.server, self.port)[0][-1]
+            etapa = "TCP"
+            self.sock = socket.socket()
+            self.sock.settimeout(self.timeout)
+            self.sock.connect(addr)
+            etapa = "CONNECT"
 
-        premsg = bytearray(b"\x10\0\0\0\0\0")
-        msg = bytearray(b"\x04MQTT\x04\x02\0\0")
-        sz = 10 + 2 + len(self.client_id)
-        msg[6] = clean_session << 1
-        if self.user:
-            sz += 2 + len(self.user) + 2 + len(self.pswd)
-            msg[6] |= 0xC0
-        if self.keepalive:
-            assert self.keepalive < 65536
-            msg[7] |= self.keepalive >> 8
-            msg[8] |= self.keepalive & 0x00FF
-        if self.lw_topic:
-            sz += 2 + len(self.lw_topic) + 2 + len(self.lw_msg)
-            msg[6] |= 0x4 | (self.lw_qos & 0x1) << 3 | (self.lw_qos & 0x2) << 3
-            msg[6] |= self.lw_retain << 5
+            premsg = bytearray(b"\x10\0\0\0\0\0")
+            msg = bytearray(b"\x04MQTT\x04\x02\0\0")
+            sz = 10 + 2 + len(self.client_id)
+            msg[6] = clean_session << 1
+            if self.user:
+                sz += 2 + len(self.user) + 2 + len(self.pswd)
+                msg[6] |= 0xC0
+            if self.keepalive:
+                assert self.keepalive < 65536
+                msg[7] |= self.keepalive >> 8
+                msg[8] |= self.keepalive & 0x00FF
+            if self.lw_topic:
+                sz += 2 + len(self.lw_topic) + 2 + len(self.lw_msg)
+                msg[6] |= 0x4 | (self.lw_qos & 0x1) << 3 | (self.lw_qos & 0x2) << 3
+                msg[6] |= self.lw_retain << 5
 
-        i = 1
-        while sz > 0x7F:
-            premsg[i] = (sz & 0x7F) | 0x80
-            sz >>= 7
-            i += 1
-        premsg[i] = sz
+            i = 1
+            while sz > 0x7F:
+                premsg[i] = (sz & 0x7F) | 0x80
+                sz >>= 7
+                i += 1
+            premsg[i] = sz
 
-        self.sock.write(premsg, i + 2)
-        self.sock.write(msg)
-        self._send_str(self.client_id)
-        if self.lw_topic:
-            self._send_str(self.lw_topic)
-            self._send_str(self.lw_msg)
-        if self.user:
-            self._send_str(self.user)
-            self._send_str(self.pswd)
-        resp = self._read(4)
+            self.sock.write(premsg, i + 2)
+            self.sock.write(msg)
+            self._send_str(self.client_id)
+            if self.lw_topic:
+                self._send_str(self.lw_topic)
+                self._send_str(self.lw_msg)
+            if self.user:
+                self._send_str(self.user)
+                self._send_str(self.pswd)
+        except OSError as e:
+            raise OSError("{}: {}".format(etapa, e))
+        self._connack = b""
+
+    def connect_comprobar(self):
+        """Etapa 4: mira, SIN bloquear, si ya llegó el CONNACK.
+
+        :return: False si todavía no llegó; True si el broker aceptó la conexión.
+        :raises OSError: si el broker cerró la conexión.
+        :raises MQTTException: si el broker rechazó la conexión (código CONNACK).
+        """
+        self.sock.setblocking(False)
+        try:
+            datos = self.sock.read(4 - len(self._connack))
+        except OSError as e:
+            if e.args and e.args[0] == 11:   # EAGAIN: aún no hay datos
+                datos = None
+            else:
+                raise OSError("CONNACK: {}".format(e))
+        finally:
+            self.sock.settimeout(self.timeout)
+        if datos is None:
+            return False
+        if datos == b"":
+            raise OSError("CONNACK: el broker cerro la conexion")
+        self.last_rx = time.ticks_ms()
+        self._connack += datos
+        if len(self._connack) < 4:
+            return False
+        resp = self._connack
         if resp[0] != 0x20 or resp[1] != 0x02:
             raise MQTTException("CONNACK invalido")
         if resp[3] != 0:
-            raise MQTTException(resp[3])
-        return resp[2] & 1
+            raise MQTTException("CONNACK rechazado, codigo {}".format(resp[3]))
+        return True
+
+    def connect(self, clean_session=True, connack_timeout_ms=None):
+        """Conexión completa BLOQUEANTE (DNS, TCP, CONNECT y espera del CONNACK).
+
+        Se conserva por compatibilidad y para scripts de prueba; el firmware
+        usa ``connect_iniciar()`` + ``connect_comprobar()`` para no bloquear.
+
+        :param connack_timeout_ms: espera máxima del CONNACK (por defecto, el
+            timeout del socket).
+        """
+        self.connect_iniciar(clean_session)
+        limite = connack_timeout_ms or int(self.timeout * 1000)
+        inicio = time.ticks_ms()
+        while not self.connect_comprobar():
+            if time.ticks_diff(time.ticks_ms(), inicio) > limite:
+                raise OSError("CONNACK: sin respuesta en {} ms".format(limite))
+            time.sleep_ms(20)
+        return self._connack[2] & 1
 
     def close(self):
         """Cierra el socket sin enviar DISCONNECT (útil tras un error de red)."""

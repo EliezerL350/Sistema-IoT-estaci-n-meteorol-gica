@@ -2,31 +2,50 @@
 actuators.py — Control de actuadores: LED RGB y buzzer (ambos por PWM).
 
 LedRGB
-    Modos: "auto" (color según nivel de alerta) u "off", o un color fijo:
-    "verde", "amarillo", "rojo", "azul", "blanco".
-    auto: normal -> verde, precaucion -> amarillo (R+G), alerta -> rojo.
+    Color según el nivel de temperatura (ver alerts.py):
+
+        frio_extremo -> azul       frio -> celeste      normal -> verde
+        precaucion   -> amarillo   alerta -> rojo
+
+    Modos (comando set_led / "led:..."):
+      "auto"   el LED sigue siempre el nivel (modo recomendado).
+      "off" o un color fijo ("verde", "amarillo", "rojo", "azul", "celeste",
+               "blanco"): se usa SOLO mientras la temperatura está en "frio"
+               o "normal". En frio_extremo, precaucion y alerta el LED muestra
+               SIEMPRE el color del nivel: un aviso nunca queda oculto por un
+               color manual (antes un "led:azul" guardado lo tapaba todo).
 
 Buzzer
     No bloqueante: ``update(now)`` alterna encendido/apagado según el patrón
     (BUZZER_ON_MS / BUZZER_OFF_MS) usando ticks_ms, sin time.sleep.
     Fuentes de sonido:
-      - alarma: se activa al entrar en nivel "alerta"; el botón o el comando
-        "buzzer off" la SILENCIAN hasta que el nivel salga de "alerta".
+      - alarma: se activa al entrar en "alerta" o "frio_extremo"; el botón o
+        el comando "buzzer off" la SILENCIAN hasta que se sale de ese nivel.
       - manual: comando remoto "buzzer on" (suena hasta "buzzer off").
 """
 
 import time
 from machine import Pin, PWM
 
+# Intensidad de cada canal (R, G, B) entre 0 y 1; se multiplica por el brillo.
 COLORES = {
     "verde": (0, 1, 0),
     "amarillo": (1, 1, 0),
     "rojo": (1, 0, 0),
     "azul": (0, 0, 1),
+    "celeste": (0, 1, 1),      # azul + verde: claramente distinto del azul puro
     "blanco": (1, 1, 1),
     "apagado": (0, 0, 0),
 }
-COLOR_POR_NIVEL = {"normal": "verde", "precaucion": "amarillo", "alerta": "rojo"}
+COLOR_POR_NIVEL = {
+    "frio_extremo": "azul",
+    "frio": "celeste",
+    "normal": "verde",
+    "precaucion": "amarillo",
+    "alerta": "rojo",
+}
+# Niveles que se muestran aunque haya un color manual o "off".
+NIVELES_PRIORITARIOS = ("frio_extremo", "precaucion", "alerta")
 MODOS_LED = ("auto", "off") + tuple(c for c in COLORES if c != "apagado")
 
 
@@ -48,17 +67,16 @@ class LedRGB:
 
     def _poner(self, nombre):
         """Enciende el color ``nombre`` en el hardware."""
-        rgb = COLORES[nombre]
-        for canal, on in zip(self._canales, rgb):
-            canal.duty_u16(self.brillo if on else 0)
+        for canal, intensidad in zip(self._canales, COLORES[nombre]):
+            canal.duty_u16(int(self.brillo * intensidad))
         self.color_actual = nombre
 
     def _aplicar(self):
-        """Decide el color según modo y nivel."""
-        if self.modo == "off":
+        """Decide el color: los avisos mandan; si no, se respeta el modo."""
+        if self.modo == "auto" or self.nivel in NIVELES_PRIORITARIOS:
+            self._poner(COLOR_POR_NIVEL.get(self.nivel, "verde"))
+        elif self.modo == "off":
             self._poner("apagado")
-        elif self.modo == "auto":
-            self._poner(COLOR_POR_NIVEL.get(self.nivel, "azul"))
         else:
             self._poner(self.modo)
 
@@ -72,7 +90,7 @@ class LedRGB:
         return True
 
     def set_nivel(self, nivel):
-        """Informa el nivel de alerta actual (solo afecta en modo auto)."""
+        """Informa el nivel de temperatura actual."""
         self.nivel = nivel
         self._aplicar()
 
@@ -86,7 +104,7 @@ class Buzzer:
         self._pwm.duty_u16(0)
         self.on_ms = on_ms
         self.off_ms = off_ms
-        self.alarma_activa = False   # hay condición de alerta
+        self.alarma_activa = False   # hay alerta por calor o frío extremo
         self.silenciado = False      # el usuario silenció la alarma actual
         self.manual = False          # encendido por comando remoto
         self._sonando = False
